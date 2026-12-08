@@ -1,0 +1,7 @@
+IT SUPPORT POLICY
+
+Employees can raise IT support tickets for technical issues.
+Every support ticket receives a unique ticket ID.
+Critical system issues must be reported immediately.
+IT support team handles password reset requests.
+Employees must not share their passwords with anyone.
