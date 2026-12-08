@@ -2,6 +2,7 @@
 from pathlib import Path
 from sentence_transformers import SentenceTransformer
 from rank_bm25 import BM25Okapi
+from reliability import CircuitBreaker
 import faiss
 import numpy as np
 
@@ -12,10 +13,17 @@ DOCS_DIR = BASE_DIR / "data" / "documents"
 # Load embedding model
 model = SentenceTransformer("all-MiniLM-L6-v2")
 
+# Global variables
 documents = []
 chunks = []
 index = None
 bm25 = None
+
+# FAISS Circuit Breaker
+faiss_breaker = CircuitBreaker(
+    failure_threshold=3,
+    recovery_timeout=30
+)
 
 
 def tokenize(text):
@@ -107,7 +115,8 @@ def ingest():
 
 
 def retrieve(query, k=3):
-    """Retrieve results using hybrid search with BM25 fallback."""
+    """Hybrid retrieval with BM25 fallback and FAISS circuit breaker."""
+
     if bm25 is None:
         raise RuntimeError("Run ingest() before retrieval.")
 
@@ -120,15 +129,23 @@ def retrieve(query, k=3):
 
     bm25_indices = np.argsort(bm25_scores)[::-1][:candidate_k]
 
-    # Use BM25 alone if FAISS is unavailable
-    if index is None:
+    def bm25_fallback():
         print("Using BM25 fallback search.")
 
-        ranked_results = [
+        return [
             (idx, float(bm25_scores[idx]))
             for idx in bm25_indices
             if bm25_scores[idx] > 0
         ]
+
+    # Use BM25 if FAISS is unavailable
+    if index is None:
+        ranked_results = bm25_fallback()
+
+    # Check circuit breaker state
+    elif not faiss_breaker.allow_request():
+        print("FAISS circuit breaker is OPEN. Using BM25.")
+        ranked_results = bm25_fallback()
 
     else:
         try:
@@ -164,15 +181,17 @@ def retrieve(query, k=3):
                 reverse=True
             )
 
+            # Reset breaker after successful FAISS search
+            faiss_breaker.record_success()
+
         except Exception as error:
             print(f"FAISS search failed: {error}")
-            print("Switching to BM25 fallback.")
 
-            ranked_results = [
-                (idx, float(bm25_scores[idx]))
-                for idx in bm25_indices
-                if bm25_scores[idx] > 0
-            ]
+            # Record failure
+            faiss_breaker.record_failure()
+
+            # Continue using BM25
+            ranked_results = bm25_fallback()
 
     results = []
 
